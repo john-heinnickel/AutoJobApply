@@ -183,6 +183,8 @@ class LLMClient:
             payload["thinking"] = thinking
         if reasoning_effort:
             payload["reasoning_effort"] = reasoning_effort
+        elif self._is_gemini and thinking is not null:
+            payload["reasoning_effort"] = "minimal" if thinking["type"] == "disabled" else "medium"
 
         resp = self._client.post(
             f"{self.base_url}/chat/completions",
