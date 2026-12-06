@@ -252,7 +252,7 @@ def score_job(
         # Scoring is a short structured task. A large generation budget caused
         # reasoning models to spend minutes on a three-line answer during the
         # broad real-network experiment.
-        max_tokens = int(os.environ.get("APPLYPILOT_SCORE_MAX_TOKENS", "1024"))
+        max_tokens = int(os.environ.get("APPLYPILOT_SCORE_MAX_TOKENS", "3072"))
         response = client.chat(
             messages,
             max_tokens=max_tokens,

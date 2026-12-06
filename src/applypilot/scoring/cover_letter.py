@@ -385,7 +385,7 @@ def build_evidence_plan(job: dict, evidence_sources: list[dict]) -> dict:
             ),
         },
     ]
-    plan_tokens = int(os.environ.get("APPLYPILOT_EVIDENCE_PLAN_MAX_TOKENS", "4096"))
+    plan_tokens = int(os.environ.get("APPLYPILOT_EVIDENCE_PLAN_MAX_TOKENS", "10240"))
     plan_retries = max(0, int(os.environ.get("APPLYPILOT_PLAN_MAX_RETRIES", "2")))
     payload: dict | None = None
     last_error: Exception | None = None
@@ -508,7 +508,7 @@ def generate_cover_letter_document(
             )},
         ]
 
-        letter_tokens = int(os.environ.get("APPLYPILOT_COVER_MAX_TOKENS", "6144"))
+        letter_tokens = int(os.environ.get("APPLYPILOT_COVER_MAX_TOKENS", "15360"))
         letter = client.chat(messages, max_tokens=letter_tokens, temperature=0.55)
         letter = _strip_preamble(sanitize_text(letter))
         last_validation = validate_cover_letter(
