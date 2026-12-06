@@ -644,7 +644,7 @@ generic writing, or weak JD focus despite stronger supplied evidence."""
             "content": (
                 f"JOB TITLE: {job_title}\n\nJOB DESCRIPTION:\n{job_description[:8000]}\n\n"
                 f"CONTENT PLAN:\n{json.dumps(content_plan or {}, ensure_ascii=False)}\n\n"
-                f"CANDIDATE EVIDENCE:\n{original_text[:16000]}\n\n"
+                f"CANDIDATE EVIDENCE:\n{original_text[:40000]}\n\n"
                 f"TAILORED RESUME:\n{tailored_text}\n\nReview once and return JSON."
             ),
         },
@@ -652,7 +652,7 @@ generic writing, or weak JD focus despite stronger supplied evidence."""
     client = get_client()
     response = client.chat(
         messages,
-        max_tokens=int(os.environ.get("APPLYPILOT_QUALITY_JUDGE_MAX_TOKENS", "2048")),
+        max_tokens=int(os.environ.get("APPLYPILOT_QUALITY_JUDGE_MAX_TOKENS", "6144")),
         temperature=0.15,
         response_format={"type": "json_object"},
         thinking={"type": os.environ.get("APPLYPILOT_JUDGE_THINKING", "disabled")},
@@ -758,7 +758,7 @@ def judge_tailored_resume(
     ]
 
     client = get_client()
-    max_tokens = int(os.environ.get("APPLYPILOT_JUDGE_MAX_TOKENS", "4096"))
+    max_tokens = int(os.environ.get("APPLYPILOT_JUDGE_MAX_TOKENS", "10240"))
     response = client.chat(
         messages,
         max_tokens=max_tokens,
@@ -1086,12 +1086,12 @@ ownership, or outcomes. This is one bounded repair pass, not a complete rewrite.
                     f"REVIEW ISSUES:\n{json.dumps(issues, ensure_ascii=False)}\n\n"
                     f"CONTENT PLAN:\n{json.dumps(content_plan, ensure_ascii=False)}\n\n"
                     f"CURRENT RESUME DATA:\n{json.dumps(data, ensure_ascii=False)}\n\n"
-                    f"CANDIDATE EVIDENCE:\n{evidence_text[:18000]}\n\n"
+                    f"CANDIDATE EVIDENCE:\n{evidence_text[:40000]}\n\n"
                     f"TARGET JOB:\n{job_text}\n\nReturn repaired JSON."
                 ),
             },
         ],
-        max_tokens=int(os.environ.get("APPLYPILOT_REPAIR_MAX_TOKENS", "3072")),
+        max_tokens=int(os.environ.get("APPLYPILOT_REPAIR_MAX_TOKENS", "7168")),
         temperature=0.2,
         response_format={"type": "json_object"},
         thinking={"type": os.environ.get("APPLYPILOT_TAILOR_THINKING", "disabled")},
@@ -1174,7 +1174,7 @@ def tailor_resume(
     tailored = ""
     client = get_client()
     repair_limit = max(
-        0, int(os.environ.get("APPLYPILOT_LOCAL_REPAIR_LIMIT", "1"))
+        0, int(os.environ.get("APPLYPILOT_LOCAL_REPAIR_LIMIT", "2"))
     )
     local_repairs_used = 0
     source_has_projects = bool(
@@ -1248,7 +1248,7 @@ def tailor_resume(
             )},
         ]
 
-        max_tokens = int(os.environ.get("APPLYPILOT_TAILOR_MAX_TOKENS", "4096"))
+        max_tokens = int(os.environ.get("APPLYPILOT_TAILOR_MAX_TOKENS", "10240"))
         raw = client.chat(
             messages,
             max_tokens=max_tokens,
@@ -1738,7 +1738,7 @@ def run_tailoring(min_score: int = 7, limit: int = 20,
                 if sum(len(part) for part in supplemental_parts) >= 12000:
                     break
             supplemental_evidence = "\n\n".join(supplemental_parts)
-            document_retries = max(0, int(os.environ.get("APPLYPILOT_DOCUMENT_MAX_RETRIES", "1")))
+            document_retries = max(0, int(os.environ.get("APPLYPILOT_DOCUMENT_MAX_RETRIES", "2")))
             tailored, report = tailor_resume(
                 resume_text,
                 job,
