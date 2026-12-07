@@ -296,8 +296,33 @@ def _normalized(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip().casefold()
 
 
+def _entry_labels(source_text: str) -> dict[str, str]:
+    """Map each experience/project bullet to 'Company | Role | Dates' so excerpts keep their employer."""
+    from applypilot.scoring.pdf import parse_entries, parse_resume
+
+    labels: dict[str, str] = {}
+    try:
+        sections = parse_resume(source_text).get("sections", {})
+    except Exception:  # an unusual layout simply yields unlabeled excerpts
+        return labels
+    for name, body in sections.items():
+        if "EXPERIENCE" not in name and "PROJECT" not in name:
+            continue
+        for entry in parse_entries(body):
+            title = str(entry.get("title") or "")
+            parts = [part.strip() for part in title.split("\u2b1d")]
+            label = " | ".join(p for p in [parts[0], parts[1] if len(parts) > 1 else "", str(entry.get("subtitle") or "")] if p)
+            for bullet in entry.get("bullets", []):
+                labels.setdefault(" ".join(str(bullet).split()), label)
+    return labels
+
+
 def _source_excerpt(source_text: str, job_description: str, max_lines: int = 10) -> str:
-    """Select JD-relevant source lines while retaining exact quote text."""
+    """Select JD-relevant source lines while retaining exact quote text.
+
+    Bullets are grouped under a bracketed 'Company | Role | Dates' line so the
+    writer can say where each example happened.
+    """
     stopwords = {
         "about", "after", "also", "and", "are", "for", "from", "have", "into",
         "our", "that", "the", "their", "this", "with", "will", "you", "your",
@@ -316,7 +341,17 @@ def _source_excerpt(source_text: str, job_description: str, max_lines: int = 10)
         metric_bonus = 1 if re.search(r"\d", line) else 0
         ranked.append((overlap * 3 + metric_bonus, index, line))
     selected = sorted(ranked, key=lambda item: (-item[0], item[1]))[:max_lines]
-    return "\n".join(line for _, _, line in sorted(selected, key=lambda item: item[1]))
+    labels = _entry_labels(source_text)
+    out: list[str] = []
+    current = None
+    for _, _, line in sorted(selected, key=lambda item: item[1]):
+        label = labels.get(" ".join(line.lstrip("-\u2022 ").split()))
+        if label and label != current:
+            out.append(f"[{label}]")
+        if label:
+            current = label
+        out.append(line)
+    return "\n".join(out)
 
 
 def _parse_evidence_plan_response(response: str) -> dict:
