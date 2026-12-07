@@ -65,9 +65,9 @@ FABRICATION_WATCHLIST: set[str] = {
     # Languages with zero relation to the candidate's stack
     "c#", "c++", "erlang", "swift", "matlab",
     # Frameworks for wrong languages
-    "php", "wordpress", "play", "nextjs", "react", "svelte",
+    "php", "wordpress", "nextjs", "react", "svelte",
     # Hard lies: certifications can't be stretched
-    "certified", "pmp", "scrum master", "manager", "president",
+    "certified", "pmp", "scrum master", "president",
 }
 
 REQUIRED_SECTIONS: set[str] = {"SUMMARY", "TECHNICAL SKILLS", "EXPERIENCE", "PROJECTS", "EDUCATION"}
