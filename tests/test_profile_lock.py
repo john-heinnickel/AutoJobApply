@@ -791,3 +791,32 @@ def test_cdp_release_interrupt_clears_reservation_and_can_retry(
     assert worker_id not in chrome._cdp_port_claims
     assert worker_id not in chrome._releasing_cdp_workers
     assert not lock_file.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires flock and /proc")
+def test_real_linux_lock_conflict_release_and_leftover_sidecar(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    profile = tmp_path / "profile"
+    first = ProfileLock(profile).acquire()
+    with pytest.raises(ProfileLockConflict):
+        ProfileLock(profile).acquire()
+    first.release_before_spawn()
+
+    second = ProfileLock(profile).acquire()
+    second.record_spawn_attempt()
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        second.record_browser(child.pid)
+        assert not second.actual_browser_stopped()
+    finally:
+        child.kill()
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)  # exited, not yet reaped
+    assert second.actual_browser_stopped()
+    child.wait()
+    second.release_after_stop(profile_path=profile, browser_stopped=True)
+    assert not second.sidecar_path.exists()
+
+    crashed = ProfileLock(profile).acquire()
+    os.close(crashed._handle)  # what the kernel does when the owner dies
+    with pytest.raises(ProfileRecoveryRequired, match="requires explicit recovery"):
+        ProfileLock(profile).acquire()

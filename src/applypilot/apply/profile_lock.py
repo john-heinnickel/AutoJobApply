@@ -1,7 +1,7 @@
 """Process-wide physical ownership for one Chromium user-data directory.
 
 The JSON sidecar is diagnostic only.  Authority comes exclusively from the
-thread-owned Windows named mutex.
+thread-owned Windows named mutex, or on POSIX hosts from an exclusive ``flock``.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import secrets
+import sys
 import threading
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -158,6 +159,82 @@ class _Kernel32:
             self._dll.CloseHandle(handle)
 
 
+class _PosixKernel:
+    """``flock`` implementation of the mutex interface used by :class:`ProfileLock`.
+
+    The kernel drops an ``flock`` when its owner exits, so there is no abandoned
+    state to report; a crashed owner is still detected by its leftover sidecar.
+    """
+
+    def __init__(self) -> None:
+        self._errno = 0
+
+    def create_mutex(self, name: str) -> int:
+        import fcntl
+
+        directory = Path.home() / ".cache" / "applypilot" / "locks"
+        try:
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            descriptor = os.open(directory / name.rsplit("\\", 1)[-1], os.O_RDWR | os.O_CREAT, 0o600)
+            if descriptor < 3:  # zero means failure to the caller
+                low, descriptor = descriptor, fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, 3)
+                os.close(low)
+        except OSError as error:
+            self._errno = error.errno or 0
+            return 0
+        return descriptor
+
+    def wait(self, handle: int) -> int:
+        import fcntl
+
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return WAIT_TIMEOUT
+        except OSError as error:
+            self._errno = error.errno or 0
+            return WAIT_FAILED
+        return WAIT_OBJECT_0
+
+    def release(self, handle: int) -> bool:
+        import fcntl
+
+        try:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        except OSError as error:
+            self._errno = error.errno or 0
+            return False
+        return True
+
+    def close(self, handle: int) -> bool:
+        try:
+            os.close(handle)
+        except OSError as error:
+            self._errno = error.errno or 0
+            return False
+        return True
+
+    def last_error(self) -> int:
+        return self._errno
+
+    def process_identity(self, pid: int) -> ProcessIdentity | None:
+        try:
+            raw = (Path("/proc") / str(pid) / "stat").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise ProfileRecoveryRequired(f"Cannot inspect process {pid}") from error
+        # An exited but unreaped process no longer holds the profile.
+        if raw[raw.rfind(")") + 2 :].startswith(("Z", "X")):
+            return None
+        return inspect_process_identity(pid)
+
+
+def _native_kernel() -> _Kernel32 | _PosixKernel:
+    # Linux only: process identity relies on /proc, so other hosts stay fail-closed.
+    return _PosixKernel() if sys.platform.startswith("linux") and os.name == "posix" else _Kernel32()
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
@@ -175,7 +252,7 @@ class ProfileLock:
         self.profile_path = normalize_profile_path(profile_path)
         self.name = mutex_name_for_profile(self.profile_path)
         self.sidecar_path = sidecar_path_for_profile(self.profile_path)
-        self._kernel = kernel or _Kernel32()
+        self._kernel = kernel or _native_kernel()
         self._handle: int | None = None
         self._mutex_owned = False
         self._handle_open = False
