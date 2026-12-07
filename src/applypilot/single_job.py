@@ -933,6 +933,7 @@ def prepare_cover_letter_for_url(
     text_path = COVER_LETTER_DIR / f"{prefix}_CL.txt"
     report_path = COVER_LETTER_DIR / f"{prefix}_CL.report.json"
     text_path.write_text(letter, encoding="utf-8")
+    text_path.with_suffix(".pdf").unlink(missing_ok=True)  # an earlier approved PDF is stale
 
     report = {
         "url": url,
@@ -953,7 +954,7 @@ def prepare_cover_letter_for_url(
         "word_count": len(letter.split()),
         "text_path": str(text_path),
         "pdf_path": None,
-        "pdf_note": "PDF rendering is intentionally separate; human review is required before approval.",
+        "pdf_note": "The PDF is rendered when you approve the letter (approve-cover); human review is required first.",
         "status": "machine_validated",
         "human_approval_required": True,
         "generated_at": now,
@@ -1005,28 +1006,80 @@ def revise_cover_letter_for_url(
     revised_file: Path | None = None,
     *,
     learn: bool = False,
+    live_only: bool = False,
+    unlearn: bool = False,
+    revert: bool = False,
     approve: bool = False,
     approved_by: str = "user",
 ) -> dict:
-    """Install a hand-revised letter as the live letter; optionally learn from it.
+    """Install, learn from, unlearn, or revert a hand-revised cover letter.
 
-    The revision must pass strict validation. The first machine draft is kept
-    in the tool-managed history folder. The status returns to machine_validated
-    unless ``approve`` is set. ``learn`` is independent of revising: with no
-    file it marks the current letter as a style example.
+    * The first machine draft is kept once and never overwritten.
+    * With a learned copy present, ``--file`` needs ``--learn`` (replace it),
+      ``--live-only`` (leave it alone) or ``--unlearn`` (revoke it).
+    * ``--learn`` needs human-provided text: never the generated draft.
+    * ``--revert`` re-installs the most recent saved baseline: the learned copy
+      if one is active, otherwise the generated draft (use ``--unlearn``
+      first to go back to the generated draft). The status always returns to
+      machine_validated unless ``--approve`` is given, so it also revokes an
+      earlier approval. It runs alone, except for ``--approve``.
+    * Installing text resets the status to machine_validated unless
+      ``--approve`` is given. Approving an already-approved letter is
+      idempotent: it only warns.
     """
-    from applypilot.scoring.cover_learning import mark_learned, snapshot_generated
+    from applypilot.scoring.cover_learning import (
+        generated_text, is_learned, learned_text, mark_learned, refresh_lineage, snapshot_generated, unlearn as revoke_learned,
+    )
     from applypilot.scoring.cover_pdf import render_cover_letter_pdf
 
-    if revised_file is None and not learn:
-        raise ValueError("Give --file with the revised letter, --learn, or both.")
+    if not (revised_file is not None or learn or unlearn or revert):
+        raise ValueError("Give at least one of --file, --learn, --unlearn or --revert.")
+    if learn and unlearn:
+        raise ValueError("--learn and --unlearn contradict each other.")
+    if live_only and revised_file is None:
+        raise ValueError("--live-only only applies together with --file.")
+    if live_only and (learn or unlearn):
+        raise ValueError("--live-only keeps the learned copy as is; it cannot be combined with --learn or --unlearn.")
+    if revert and (revised_file is not None or learn or unlearn or live_only):
+        raise ValueError("--revert stands alone (only --approve may accompany it).")
+
     conn = get_connection()
     job = _cover_row(conn, url)
     live = Path(job["cover_letter_path"])
+    refresh_lineage(live)
+    learned_now = is_learned(live)
     result: dict = {"url": url, "cover_letter_path": str(live)}
 
-    if revised_file is not None:
-        revised = Path(revised_file).read_text(encoding="utf-8").strip() + "\n"
+    new_text: str | None = None
+    if revert:
+        baseline = learned_text(live)
+        if baseline is not None:
+            restored_from = "learned copy"
+        else:
+            baseline = generated_text(live)
+            restored_from = "generated draft"
+            if baseline is None:  # never revised: the live letter is the generated draft
+                baseline = live.read_text(encoding="utf-8")
+        # Always re-installs the baseline, even when identical, so --revert also revokes approval.
+        new_text = baseline.strip() + "\n"
+    elif revised_file is not None:
+        new_text = Path(revised_file).read_text(encoding="utf-8").strip() + "\n"
+        if learned_now and not (learn or live_only or unlearn):
+            raise ValueError(
+                "A learned copy of an earlier revision exists. Add --learn to replace it, --live-only to "
+                "update only the live letter, or --unlearn to revoke it."
+            )
+    if learn:
+        candidate = new_text if new_text is not None else live.read_text(encoding="utf-8")
+        if new_text is None and generated_text(live) is None:
+            raise ValueError("The live letter is still the generated draft; --learn needs a human-provided letter.")
+        original = generated_text(live)
+        if original is None:
+            original = live.read_text(encoding="utf-8")  # about to become the snapshot
+        if " ".join(candidate.split()) == " ".join(original.split()):
+            raise ValueError("The letter is identical to the generated draft; --learn needs human-provided text.")
+
+    if new_text is not None:
         profile = load_profile()
         personal = profile.get("personal", {})
         expected_signoff = (
@@ -1036,7 +1089,7 @@ def revise_cover_letter_for_url(
         )
         current_employment = profile.get("current_employment", {})
         validation = validate_cover_letter(
-            revised,
+            new_text,
             mode="strict",
             expected_signoff=expected_signoff,
             company_name=job.get("company_name"),
@@ -1044,17 +1097,18 @@ def revise_cover_letter_for_url(
             expected_current_company=str(current_employment.get("company", "")).strip() or None,
         )
         if not validation["passed"]:
-            raise ValueError("Revised letter fails validation: " + "; ".join(validation["errors"]))
-        # Render to temporary files first so a failure leaves the live letter untouched.
+            raise ValueError("Letter fails validation: " + "; ".join(validation["errors"]))
+        # Fail fast: prove the letter fits one page by rendering to a throwaway file.
+        # A PDF is kept only for approved letters, so none is left behind here.
         staged_txt = live.with_name(live.stem + ".new.txt")
         staged_pdf = live.with_name(live.stem + ".new.pdf")
         pdf_path = live.with_suffix(".pdf")
         try:
-            staged_txt.write_text(revised, encoding="utf-8")
+            staged_txt.write_text(new_text, encoding="utf-8")
             render_cover_letter_pdf(staged_txt, staged_pdf)
-            snapshot_generated(live)
+            snapshot_generated(live)  # no-op when the original is already kept
             os.replace(staged_txt, live)
-            os.replace(staged_pdf, pdf_path)
+            pdf_path.unlink(missing_ok=True)  # any earlier PDF is stale for the new text
         finally:
             staged_txt.unlink(missing_ok=True)
             staged_pdf.unlink(missing_ok=True)
@@ -1069,15 +1123,22 @@ def revise_cover_letter_for_url(
         report_path = live.with_name(live.name.removesuffix(".txt") + ".report.json")
         if report_path.is_file():
             report = json.loads(report_path.read_text(encoding="utf-8"))
-            report.update({"word_count": len(revised.split()), "pdf_path": str(pdf_path),
-                           "human_revised_at": now, "validation": validation})
+            report.update({"word_count": len(new_text.split()), "pdf_path": None,
+                           "human_revised_at": None if revert else now, "validation": validation})
             report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        result.update({"installed": True, "pdf_path": str(pdf_path), "status": "machine_validated"})
+        result.update({"installed": f"restored {restored_from}" if revert else True,
+                       "pdf_path": None, "status": "machine_validated"})
+    if unlearn:
+        result["unlearned"] = revoke_learned(live)
     if learn:
-        result["learned_in"] = str(mark_learned(live))
+        result["learned_in"] = str(mark_learned(live, text=new_text))
+    if live_only and learned_now:
+        result["learned_copy"] = "kept; it no longer matches the live letter"
     if approve:
         result["approval"] = approve_cover_letter_for_url(url, approved_by=approved_by)
         result["status"] = "human_approved"
+        if result["approval"].get("warning"):
+            result["warning"] = result["approval"]["warning"]
     return result
 
 
@@ -1088,7 +1149,8 @@ def approve_cover_letter_for_url(url: str, approved_by: str = "user") -> dict:
     if row is None:
         raise ValueError(f"No discovered job matches URL: {url}")
     job = dict(row)
-    if job.get("cover_letter_status") != "machine_validated":
+    already_approved = job.get("cover_letter_status") == "human_approved"
+    if job.get("cover_letter_status") != "machine_validated" and not already_approved:
         raise ValueError(
             "Cover letter must be in machine_validated state before human approval; "
             f"current state is {job.get('cover_letter_status') or 'unset'}."
@@ -1096,6 +1158,17 @@ def approve_cover_letter_for_url(url: str, approved_by: str = "user") -> dict:
     path = Path(job.get("cover_letter_path") or "")
     if not path.exists():
         raise FileNotFoundError(f"Cover letter artifact not found: {path}")
+    if already_approved and path.with_suffix(".pdf").is_file():
+        # Approving twice is idempotent: nothing changes, so only warn.
+        return {
+            "url": url,
+            "cover_letter_path": str(path),
+            "pdf_path": str(path.with_suffix(".pdf")),
+            "status": "human_approved",
+            "approved_at": job.get("cover_letter_approved_at"),
+            "approved_by": job.get("cover_letter_approved_by"),
+            "warning": "Already human_approved; nothing changed.",
+        }
 
     profile = load_profile()
     personal = profile.get("personal", {})
@@ -1116,6 +1189,32 @@ def approve_cover_letter_for_url(url: str, approved_by: str = "user") -> dict:
     if not validation["passed"]:
         raise ValueError("Current artifact no longer passes validation: " + "; ".join(validation["errors"]))
 
+    # A PDF exists only for approved letters: render it first so a failure leaves the status unchanged.
+    from applypilot.scoring.cover_pdf import render_cover_letter_pdf
+
+    pdf_path = path.with_suffix(".pdf")
+    staged_pdf = path.with_name(path.stem + ".approving.pdf")
+    try:
+        render_cover_letter_pdf(path, staged_pdf)
+        os.replace(staged_pdf, pdf_path)
+    finally:
+        staged_pdf.unlink(missing_ok=True)
+    report_path = path.with_name(path.name.removesuffix(".txt") + ".report.json")
+    if report_path.is_file():
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        report["pdf_path"] = str(pdf_path)
+        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if already_approved:  # PDF was missing: restored above; the approval record stays as it was
+        return {
+            "url": url,
+            "cover_letter_path": str(path),
+            "pdf_path": str(pdf_path),
+            "status": "human_approved",
+            "approved_at": job.get("cover_letter_approved_at"),
+            "approved_by": job.get("cover_letter_approved_by"),
+            "warning": "Already human_approved; the missing PDF was re-rendered, approval unchanged.",
+        }
     now = datetime.now(UTC).isoformat()
     conn.execute(
         "UPDATE jobs SET cover_letter_status='human_approved', "
@@ -1126,6 +1225,7 @@ def approve_cover_letter_for_url(url: str, approved_by: str = "user") -> dict:
     return {
         "url": url,
         "cover_letter_path": str(path),
+        "pdf_path": str(pdf_path),
         "status": "human_approved",
         "approved_at": now,
         "approved_by": approved_by,
