@@ -67,7 +67,7 @@ FABRICATION_WATCHLIST: set[str] = {
     # Frameworks for wrong languages
     "php", "wordpress", "nextjs", "react", "svelte",
     # Hard lies: certifications can't be stretched
-    "certified", "pmp", "scrum master", "president",
+    "certified", "pmp", "scrum master", "manager", "president",
 }
 
 REQUIRED_SECTIONS: set[str] = {"SUMMARY", "TECHNICAL SKILLS", "EXPERIENCE", "PROJECTS", "EDUCATION"}
