@@ -17,6 +17,7 @@ so a claim in an old letter cannot leak into an unrelated one.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -55,23 +56,86 @@ def history_dir(live_path: Path, root: Path | None = None) -> Path:
     return (root or HISTORY_DIR) / letter_name(live_path)
 
 
+def _generated_at(live_path: Path) -> str:
+    """When the tool generated the current machine draft (from its report), or ''."""
+    report = live_path.with_name(live_path.name.removesuffix(".txt") + ".report.json")
+    try:
+        return str(json.loads(report.read_text(encoding="utf-8")).get("generated_at") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def refresh_lineage(live_path: Path, root: Path | None = None) -> None:
+    """Archive the saved original if the tool has since generated a newer machine draft.
+
+    Archived drafts are kept (``generated.<stamp>.txt``); a learned copy stays
+    in place because it remains a valid style example.
+    """
+    folder = history_dir(live_path, root)
+    saved, meta = folder / "generated.txt", folder / "generated_at.txt"
+    current = _generated_at(live_path)
+    if not saved.is_file() or not current:
+        return
+    previous = _read(meta) if meta.is_file() else ""
+    if previous and previous != current:
+        stamp = re.sub(r"[^\w.-]+", "_", previous)
+        saved.rename(folder / f"generated.{stamp}.txt")
+        meta.unlink(missing_ok=True)
+
+
 def snapshot_generated(live_path: Path, root: Path | None = None) -> Path:
-    """Keep the first machine-generated text, once, before any revision replaces it."""
+    """Keep the machine-generated text once, before any revision replaces it."""
+    refresh_lineage(live_path, root)
     folder = history_dir(live_path, root)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "generated.txt"
     if not target.exists():
         target.write_text(_read(live_path) + "\n", encoding="utf-8")
+        (folder / "generated_at.txt").write_text(_generated_at(live_path) + "\n", encoding="utf-8")
     return target
 
 
-def mark_learned(live_path: Path, root: Path | None = None) -> Path:
-    """Record the live letter as a style exemplar for future letters."""
+def mark_learned(live_path: Path, root: Path | None = None, text: str | None = None) -> Path:
+    """Record a human-provided letter (default: the live one) as a style exemplar."""
     folder = history_dir(live_path, root)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "final.txt").write_text(_read(live_path) + "\n", encoding="utf-8")
+    (folder / "final.txt").write_text((text if text is not None else _read(live_path)).strip() + "\n", encoding="utf-8")
     (folder / "LEARN").write_text("learned\n", encoding="utf-8")
     return folder
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def generated_text(live_path: Path, root: Path | None = None) -> str | None:
+    """The original machine draft, or None if the letter has never been revised."""
+    path = history_dir(live_path, root) / "generated.txt"
+    return _read(path) if path.is_file() else None
+
+
+def is_human_text(text: str, live_path: Path, root: Path | None = None) -> bool:
+    """True if *text* differs from the original machine draft."""
+    original = generated_text(live_path, root)
+    return original is not None and _norm(text) != _norm(original)
+
+
+def learned_text(live_path: Path, root: Path | None = None) -> str | None:
+    """The learned copy's text while it is active, else None."""
+    folder = history_dir(live_path, root)
+    return _read(folder / "final.txt") if (folder / "LEARN").is_file() and (folder / "final.txt").is_file() else None
+
+
+def is_learned(live_path: Path, root: Path | None = None) -> bool:
+    return (history_dir(live_path, root) / "LEARN").is_file()
+
+
+def unlearn(live_path: Path, root: Path | None = None) -> bool:
+    """Stop using the learned copy as an example. Its text stays in history. Returns True if revoked."""
+    marker = history_dir(live_path, root) / "LEARN"
+    existed = marker.is_file()
+    marker.unlink(missing_ok=True)
+    return existed
 
 
 def select_exemplars(job_text: str, limit: int = 3, root: Path | None = None) -> list[tuple[str, str]]:

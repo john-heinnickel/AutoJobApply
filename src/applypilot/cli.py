@@ -1979,17 +1979,22 @@ def export_cover(
 def revise_cover(
     url: str = typer.Option(..., "--url", help="Exact discovered job URL."),
     file: Path | None = typer.Option(None, "--file", exists=True, dir_okay=False, readable=True,
-                                     help="Your revised letter; installed as the live letter after strict validation."),
-    learn: bool = typer.Option(False, "--learn",
-                               help="Also keep this letter as a style example for future letters."),
-    approve: bool = typer.Option(False, "--approve", help="Also record your approval."),
+                                     help="Your revised letter; installed after strict validation."),
+    learn: bool = typer.Option(False, "--learn", help="Keep the resulting live letter as a style example."),
+    live_only: bool = typer.Option(False, "--live-only",
+                                   help="With --file: update only the live letter and keep an earlier learned copy."),
+    unlearn: bool = typer.Option(False, "--unlearn", help="Revoke the learned copy (its text stays in history)."),
+    revert: bool = typer.Option(False, "--revert",
+                                help="Restore the learned copy if one exists, else the generated draft (--unlearn first for the draft)."),
+    approve: bool = typer.Option(False, "--approve", help="Also record your approval of the resulting letter."),
 ) -> None:
-    """Install a hand-revised cover letter (and optionally learn from it)."""
+    """Install, learn from, unlearn, or revert a hand-revised cover letter."""
     _bootstrap()
     from applypilot.single_job import revise_cover_letter_for_url
 
     try:
-        _print_json(data=revise_cover_letter_for_url(url, file, learn=learn, approve=approve))
+        _print_json(data=revise_cover_letter_for_url(
+            url, file, learn=learn, live_only=live_only, unlearn=unlearn, revert=revert, approve=approve))
     except (ValueError, FileNotFoundError) as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=2)
