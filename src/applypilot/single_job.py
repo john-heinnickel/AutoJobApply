@@ -980,6 +980,107 @@ def prepare_cover_letter_for_url(
     return report
 
 
+def _cover_row(conn, url: str) -> dict:
+    row = conn.execute("SELECT * FROM jobs WHERE url = ?", (url,)).fetchone()
+    if row is None:
+        raise ValueError(f"No discovered job matches URL: {url}")
+    job = dict(row)
+    if not (job.get("cover_letter_path") or "").strip() or not Path(job["cover_letter_path"]).exists():
+        raise FileNotFoundError("No generated cover letter is recorded for that URL.")
+    return job
+
+
+def export_cover_letter_for_url(url: str, output: Path | None = None) -> dict:
+    """Write the current cover letter to a file the author can revise."""
+    conn = get_connection()
+    job = _cover_row(conn, url)
+    live = Path(job["cover_letter_path"])
+    target = Path(output) if output else Path.cwd() / (live.stem + ".revise.txt")
+    target.write_text(live.read_text(encoding="utf-8"), encoding="utf-8")
+    return {"url": url, "exported_to": str(target), "status": job.get("cover_letter_status")}
+
+
+def revise_cover_letter_for_url(
+    url: str,
+    revised_file: Path | None = None,
+    *,
+    learn: bool = False,
+    approve: bool = False,
+    approved_by: str = "user",
+) -> dict:
+    """Install a hand-revised letter as the live letter; optionally learn from it.
+
+    The revision must pass strict validation. The first machine draft is kept
+    in the tool-managed history folder. The status returns to machine_validated
+    unless ``approve`` is set. ``learn`` is independent of revising: with no
+    file it marks the current letter as a style example.
+    """
+    from applypilot.scoring.cover_learning import mark_learned, snapshot_generated
+    from applypilot.scoring.cover_pdf import render_cover_letter_pdf
+
+    if revised_file is None and not learn:
+        raise ValueError("Give --file with the revised letter, --learn, or both.")
+    conn = get_connection()
+    job = _cover_row(conn, url)
+    live = Path(job["cover_letter_path"])
+    result: dict = {"url": url, "cover_letter_path": str(live)}
+
+    if revised_file is not None:
+        revised = Path(revised_file).read_text(encoding="utf-8").strip() + "\n"
+        profile = load_profile()
+        personal = profile.get("personal", {})
+        expected_signoff = (
+            personal.get("preferred_display_name")
+            or personal.get("preferred_name")
+            or personal.get("full_name", "")
+        )
+        current_employment = profile.get("current_employment", {})
+        validation = validate_cover_letter(
+            revised,
+            mode="strict",
+            expected_signoff=expected_signoff,
+            company_name=job.get("company_name"),
+            expected_current_title=str(current_employment.get("title", "")).strip() or None,
+            expected_current_company=str(current_employment.get("company", "")).strip() or None,
+        )
+        if not validation["passed"]:
+            raise ValueError("Revised letter fails validation: " + "; ".join(validation["errors"]))
+        # Render to temporary files first so a failure leaves the live letter untouched.
+        staged_txt = live.with_name(live.stem + ".new.txt")
+        staged_pdf = live.with_name(live.stem + ".new.pdf")
+        pdf_path = live.with_suffix(".pdf")
+        try:
+            staged_txt.write_text(revised, encoding="utf-8")
+            render_cover_letter_pdf(staged_txt, staged_pdf)
+            snapshot_generated(live)
+            os.replace(staged_txt, live)
+            os.replace(staged_pdf, pdf_path)
+        finally:
+            staged_txt.unlink(missing_ok=True)
+            staged_pdf.unlink(missing_ok=True)
+        now = datetime.now(UTC).isoformat()
+        conn.execute(
+            "UPDATE jobs SET cover_letter_at=?, cover_letter_status='machine_validated', "
+            "cover_letter_error=NULL, cover_letter_approved_at=NULL, cover_letter_approved_by=NULL "
+            "WHERE url=?",
+            (now, url),
+        )
+        conn.commit()
+        report_path = live.with_name(live.name.removesuffix(".txt") + ".report.json")
+        if report_path.is_file():
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            report.update({"word_count": len(revised.split()), "pdf_path": str(pdf_path),
+                           "human_revised_at": now, "validation": validation})
+            report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        result.update({"installed": True, "pdf_path": str(pdf_path), "status": "machine_validated"})
+    if learn:
+        result["learned_in"] = str(mark_learned(live))
+    if approve:
+        result["approval"] = approve_cover_letter_for_url(url, approved_by=approved_by)
+        result["status"] = "human_approved"
+    return result
+
+
 def approve_cover_letter_for_url(url: str, approved_by: str = "user") -> dict:
     """Record explicit human approval for the current machine-validated letter."""
     conn = get_connection()

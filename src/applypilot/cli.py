@@ -1963,6 +1963,38 @@ def revalidate_tailored_job_command(
         raise typer.Exit(code=2)
 
 
+@app.command("export-cover")
+def export_cover(
+    url: str = typer.Option(..., "--url", help="Exact discovered job URL."),
+    output: Path | None = typer.Option(None, "--output", help="File to write (default: current directory)."),
+) -> None:
+    """Write the current cover letter to a file you can revise."""
+    _bootstrap()
+    from applypilot.single_job import export_cover_letter_for_url
+
+    _print_json(data=export_cover_letter_for_url(url, output))
+
+
+@app.command("revise-cover")
+def revise_cover(
+    url: str = typer.Option(..., "--url", help="Exact discovered job URL."),
+    file: Path | None = typer.Option(None, "--file", exists=True, dir_okay=False, readable=True,
+                                     help="Your revised letter; installed as the live letter after strict validation."),
+    learn: bool = typer.Option(False, "--learn",
+                               help="Also keep this letter as a style example for future letters."),
+    approve: bool = typer.Option(False, "--approve", help="Also record your approval."),
+) -> None:
+    """Install a hand-revised cover letter (and optionally learn from it)."""
+    _bootstrap()
+    from applypilot.single_job import revise_cover_letter_for_url
+
+    try:
+        _print_json(data=revise_cover_letter_for_url(url, file, learn=learn, approve=approve))
+    except (ValueError, FileNotFoundError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2)
+
+
 @app.command("approve-cover")
 def approve_cover(
     url: str = typer.Option(..., "--url", help="Exact discovered job URL."),
