@@ -184,7 +184,11 @@ class LLMClient:
         if reasoning_effort:
             payload["reasoning_effort"] = reasoning_effort
         elif self._is_gemini and thinking is not None:
-            payload["reasoning_effort"] = "low" if thinking["type"] == "disabled" else "medium"
+            # Gemini rejects "minimal", so "disabled" maps to its lowest level.
+            level = str(thinking.get("type", "")).strip().casefold()
+            if level in ("disabled", "minimal"):
+                level = "low"
+            payload["reasoning_effort"] = level if level in ("low", "high") else "medium"
 
         resp = self._client.post(
             f"{self.base_url}/chat/completions",

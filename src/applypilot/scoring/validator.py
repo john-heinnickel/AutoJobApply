@@ -65,10 +65,23 @@ FABRICATION_WATCHLIST: set[str] = {
     # Languages with zero relation to the candidate's stack
     "c#", "c++", "erlang", "swift", "matlab",
     # Frameworks for wrong languages
-    "php", "wordpress", "play", "nextjs", "react", "svelte",
+    "php", "wordpress", "nextjs", "react", "svelte",
     # Hard lies: certifications can't be stretched
-    "certified", "pmp", "scrum master", "manager", "president",
+    "certified", "pmp", "scrum master", "president",
 }
+
+def _has_term(text: str, term: str) -> bool:
+    """Whole-word, case-insensitive match, so 'manager' does not fire inside 'Alertmanager'."""
+    return re.search(r"(?<![a-z0-9])" + re.escape(term.casefold()) + r"(?![a-z0-9])", text.casefold()) is not None
+
+
+def _watchlist_hits(text: str, source_text: str = "") -> list[str]:
+    """Watchlist terms present in *text* as whole words and absent from the candidate's own source."""
+    return sorted(
+        fake for fake in FABRICATION_WATCHLIST
+        if len(fake) > 2 and _has_term(text, fake) and not (source_text and _has_term(source_text, fake))
+    )
+
 
 REQUIRED_SECTIONS: set[str] = {"SUMMARY", "TECHNICAL SKILLS", "EXPERIENCE", "PROJECTS", "EDUCATION"}
 
@@ -450,11 +463,8 @@ def validate_json_fields(
     # Skills: check for fabrication (always enforced)
     if isinstance(data["skills"], dict):
         skills_text = " ".join(str(v) for v in data["skills"].values()).lower()
-        for fake in FABRICATION_WATCHLIST:
-            if len(fake) <= 2:
-                continue
-            if fake in skills_text:
-                errors.append(f"Fabricated skill: '{fake}'")
+        for fake in _watchlist_hits(skills_text, original_text):
+            errors.append(f"Fabricated skill: '{fake}'")
         if original_text:
             source_tokens = set(re.findall(r"[a-z0-9+#.]+", original_text.casefold()))
             generic_skill_tokens = {
@@ -1094,20 +1104,13 @@ def validate_tailored_resume(text: str, profile: dict, original_text: str = "", 
     skills_end = text_lower.find("experience", skills_start) if skills_start != -1 else -1
     if skills_start != -1 and skills_end != -1:
         skills_block = text_lower[skills_start:skills_end]
-        for fake in FABRICATION_WATCHLIST:
-            if len(fake) <= 2:
-                continue
-            if fake in skills_block:
-                errors.append(f"FABRICATED SKILL in Technical Skills: '{fake}'")
+        for fake in _watchlist_hits(skills_block, original_text):
+            errors.append(f"FABRICATED SKILL in Technical Skills: '{fake}'")
 
     # 8. Scan full document for fabrication watchlist items not in original
     if original_text:
-        original_lower = original_text.lower()
-        for fake in FABRICATION_WATCHLIST:
-            if len(fake) <= 2:
-                continue
-            if fake in text_lower and fake not in original_lower:
-                errors.append(f"New tool/skill appeared: '{fake}' (not in original)")
+        for fake in _watchlist_hits(text_lower, original_text):
+            errors.append(f"New tool/skill appeared: '{fake}' (not in original)")
 
     # 9. Em dashes (should be auto-fixed by sanitize_text, but safety net)
     if "\u2014" in text or "\u2013" in text:
