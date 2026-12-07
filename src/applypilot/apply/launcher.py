@@ -4668,7 +4668,7 @@ def _prepare_runtime_cover_letter(job: dict) -> dict:
     if not policy.get("allow_agent_validated_cover_letter", False):
         raise PermissionError("Standing policy does not allow agent-validated cover letters")
 
-    from applypilot.scoring.pdf import convert_to_pdf
+    from applypilot.scoring.cover_pdf import render_cover_letter_pdf
     from applypilot.single_job import prepare_cover_letter_for_url
 
     text_path = Path(str(job.get("cover_letter_path") or ""))
@@ -4682,7 +4682,7 @@ def _prepare_runtime_cover_letter(job: dict) -> dict:
         text_path = Path(str(report["text_path"]))
     pdf_path = text_path.with_suffix(".pdf")
     if not pdf_path.is_file():
-        convert_to_pdf(text_path, output_path=pdf_path)
+        render_cover_letter_pdf(text_path, pdf_path)
     if not pdf_path.is_file():
         raise FileNotFoundError(f"Validated cover-letter PDF was not rendered: {pdf_path}")
 

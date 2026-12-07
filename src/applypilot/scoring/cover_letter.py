@@ -18,6 +18,7 @@ from xml.etree import ElementTree
 from applypilot.config import COVER_LETTER_DIR, load_profile
 from applypilot.database import get_connection
 from applypilot.llm import get_client
+from applypilot.scoring.cover_learning import learning_prompt_block
 from applypilot.scoring.validator import (
     BANNED_WORDS,
     LLM_LEAK_PHRASES,
@@ -482,6 +483,7 @@ def generate_cover_letter_document(
     last_validation: dict = {}
     client = get_client()
     cl_prompt_base = _build_cover_letter_prompt(profile, surface=surface)
+    learning_block = learning_prompt_block(job_text)
     personal = profile.get("personal", {})
     expected_signoff = (
         personal.get("preferred_display_name")
@@ -494,6 +496,8 @@ def generate_cover_letter_document(
 
     for attempt in range(max_retries + 1):
         prompt = cl_prompt_base
+        if learning_block:
+            prompt += "\n\n" + learning_block
         if avoid_notes:
             prompt += "\n\n## AVOID THESE ISSUES:\n" + "\n".join(
                 f"- {note}" for note in avoid_notes[-8:]
