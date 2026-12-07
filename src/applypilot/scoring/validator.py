@@ -67,7 +67,7 @@ FABRICATION_WATCHLIST: set[str] = {
     # Frameworks for wrong languages
     "php", "wordpress", "nextjs", "react", "svelte",
     # Hard lies: certifications can't be stretched
-    "certified", "pmp", "scrum master", "manager", "president",
+    "certified", "pmp", "scrum master", "president",
 }
 
 def _has_term(text: str, term: str) -> bool:
